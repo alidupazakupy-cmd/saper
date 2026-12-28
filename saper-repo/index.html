@@ -268,7 +268,7 @@ cv.onpointermove=e=>{
 cv.onpointerup=e=>{
   clearTimeout(timer);pts.delete(e.pointerId);
   if(start&&!moved)tap(...cell(start.x,start.y));
-  else if(!calm&&!pts.size&&fling&&now()-last<60){vel=fling;draw()}
+  else if(!calm&&!pts.size&&fling&&now()-last<60){}
   fling=null;clearTimeout(st);st=setTimeout(save,700);
   start=null;
 };
