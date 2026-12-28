@@ -101,10 +101,10 @@ function lock(id){
   const [sx,sy]=sec(...id.split(',').map(Number)),key=k(sx,sy),s=S.sec[key];
   if(s.locked)return;
   s.locked=true;s.boom=id;
-  // otwieramy sąsiadów, żeby było gdzie grać dalej
-  for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){
-    const x=sx+a,y=sy+b;
-    if(!S.sec[k(x,y)]){unlock(x,y).a=1;reveal([[x*N+3,y*N+3]])}
+  // nowy kwadrat tylko wtedy, gdy nie ma już gdzie grać
+  if(!Object.values(S.sec).some(q=>!q.locked&&!q.done)){
+    const free=Object.keys(S.sec).flatMap(q=>{const [x,y]=q.split(',').map(Number);return[[x+1,y],[x-1,y],[x,y+1],[x,y-1]]}).find(p=>!S.sec[k(...p)]);
+    if(free){const [x,y]=free;unlock(x,y).a=1;reveal([[x*N+3,y*N+3]])}
   }
   ask(key);
 }
