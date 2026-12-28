@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Saper bez brzegów</title>
+<meta name="claude:search" content="Saper na telefon z nieskończoną mapą podzieloną na kwadraty 8×8. Dotknięcie odkrywa pole, przytrzymanie stawia chorągiewkę, mapę przesuwa się i przybliża palcami. Gra w stylu infinite minesweeper.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Saper">
+<meta name="theme-color" content="#2a2c31">
+<style>
+@font-face{font-family:'Chakra Petch';font-weight:600;font-display:swap;src:url(chakra-petch-latin-600-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+2000-206F}
+@font-face{font-family:'Chakra Petch';font-weight:600;font-display:swap;src:url(chakra-petch-latin-ext-600-normal.woff2) format('woff2');unicode-range:U+0100-02FF}
+@font-face{font-family:'Chakra Petch';font-weight:700;font-display:swap;src:url(chakra-petch-latin-700-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+2000-206F}
+@font-face{font-family:'Chakra Petch';font-weight:700;font-display:swap;src:url(chakra-petch-latin-ext-700-normal.woff2) format('woff2');unicode-range:U+0100-02FF}
+
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#141518;--bar:#2a2c31;--ink:#f1f1f3;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--ink);font:600 16px "Chakra Petch",monospace;display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+header{display:flex;gap:8px;align-items:center;padding:8px 10px;background:var(--bar)}
+header b{flex:1}
+button:active{transform:scale(.92)}button{transition:transform .12s}
+#lost:not([hidden]){animation:up .35s cubic-bezier(.2,1.4,.4,1)}@keyframes up{from{transform:translateY(130%)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+button{font:inherit;font-weight:600;color:var(--ink);background:transparent;border:2px solid currentColor;border-radius:8px;padding:6px 10px}
+main{flex:1;position:relative;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#lost{z-index:2;position:absolute;left:12px;right:12px;bottom:14px;background:var(--bar);border:3px solid #d93a3a;border-radius:12px;padding:14px;text-align:center}
+#lost p{margin:0 0 10px}
+#menu{position:absolute;right:10px;bottom:12px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+#menu button{background:var(--bar);border-color:#5c5f68;min-width:54px;min-height:46px}
+#panel{display:flex;flex-direction:column;gap:8px;animation:up .2s ease-out}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><b id="score"></b><span id="gems" title="Diamenty"></span></header>
+<main>
+<canvas id="c" aria-label="Plansza sapera"></canvas>
+<div id="menu"><div id="panel" hidden><button id="add">+10 💎</button><button id="home">Na start</button><button id="new">Nowa gra</button></div><button id="toggle" aria-label="Menu" aria-expanded="false">▲</button></div>
+<div id="lost" hidden><p id="msg"></p><button id="retry">Spróbuj jeszcze raz</button></div>
+</main>
+<script>
+const WIN=5,COST=5,N=8,KEY='saper-bez-brzegow-1';
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+let S,open,flag,cam,W=0,H=0,raf=0,shake=0,vel=null,goal=null,parts=[];
+const anim=new Map(),waves=new Map(),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const now=()=>performance.now(),back=p=>1+2.7*Math.pow(p-1,3)+1.7*Math.pow(p-1,2);
+
+const k=(x,y)=>x+','+y, sec=(x,y)=>[Math.floor(x/N),Math.floor(y/N)], mod=v=>((v%N)+N)%N;
+function rnd(a,b,c){
+  let h=(S.seed^Math.imul(a,374761393)^Math.imul(b,668265263)^Math.imul(c,2246822519))>>>0;
+  h=Math.imul(h^(h>>>13),1274126177);h=Math.imul(h^(h>>>16),2246822507);
+  return ((h^(h>>>13))>>>0)/4294967296;
+}
+// Brzeg kwadratu nigdy się nie zmienia (cyfry sąsiadów zostają prawdziwe), środek losuje się od nowa po przegranej.
+function mine(x,y){
+  const [sx,sy]=sec(x,y),i=mod(x),j=mod(y),s=S.sec[k(sx,sy)];
+  const edge=i===0||j===0||i===N-1||j===N-1, a=edge||!s?0:s.a;
+  if((a>0||(sx===0&&sy===0))&&i>=2&&i<=4&&j>=2&&j<=4)return false;
+  return rnd(x,y,a)<0.16;
+}
+function around(x,y){const r=[];for(let dy=-1;dy<2;dy++)for(let dx=-1;dx<2;dx++)if(dx||dy)r.push([x+dx,y+dy]);return r}
+const count=(x,y)=>around(x,y).filter(p=>mine(...p)).length;
+function unlock(sx,sy){return S.sec[k(sx,sy)]||(S.sec[k(sx,sy)]={a:0,done:false})}
+const playable=(x,y)=>S.sec[k(...sec(x,y))]||around(x,y).some(p=>open.has(k(...p)));
+
+function reveal(start){
+  const queue=start.map(p=>[p[0],p[1],0]),touched=new Set(),hit=[];
+  let n=0;
+  for(let q=0;q<queue.length&&n<6000;q++){
+    const [x,y,d]=queue[q],id=k(x,y);
+    if(open.has(id)||flag.has(id))continue;
+    if(mine(x,y)){hit.push(id);continue}
+    n++;open.add(id);
+    if(!calm)anim.set(id,now()+Math.min(450,d*38));
+    const s=sec(x,y);unlock(...s);touched.add(k(...s));
+    if(count(x,y)===0)queue.push(...around(x,y).map(p=>[p[0],p[1],d+1]));
+  }
+  for(const t of touched)check(...t.split(',').map(Number));
+  if(hit.length){S.lost=hit;lostText();if(!calm){shake=now();hit.forEach(h=>burst(h,'#ff4d6d'))}$('lost').hidden=false;navigator.vibrate&&navigator.vibrate(200)}
+}
+function check(sx,sy){
+  const s=S.sec[k(sx,sy)];if(s.done)return;
+  const mines=[];
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+    const x=sx*N+i,y=sy*N+j;
+    if(mine(x,y))mines.push(k(x,y));else if(!open.has(k(x,y)))return;
+  }
+  s.done=true;S.gems+=WIN;mines.forEach(m=>flag.add(m));
+  if(!calm){waves.set(k(sx,sy),now());for(let i=0;i<4;i++)burst(k(sx*N+1+i*2,sy*N+1+(i*3)%7),'#b9bdc8')}
+  [[1,0],[-1,0],[0,1],[0,-1]].forEach(([a,b])=>unlock(sx+a,sy+b));
+}
+function lostText(){
+  const ok=S.gems>=COST;
+  $('msg').textContent=ok?`Bum! Nowa próba tego kwadratu kosztuje ${COST} 💎.`:`Bum! Masz ${S.gems} 💎, a potrzeba ${COST}.`;
+  $('retry').textContent=ok?`Zacznij od nowa (−${COST} 💎)`:'Dodaj 10 💎';
+}
+function addGems(){S.gems+=10;if(S.lost)lostText();update()}
+function retry(){
+  if(S.gems<COST){addGems();return}
+  S.gems-=COST;
+  const secs=new Set(S.lost.map(id=>k(...sec(...id.split(',').map(Number)))));
+  S.lost=null;$('lost').hidden=true;
+  for(const t of secs){
+    const [sx,sy]=t.split(',').map(Number),s=unlock(sx,sy);
+    s.a++;s.done=false;
+    for(let j=0;j<N;j++)for(let i=0;i<N;i++){const id=k(sx*N+i,sy*N+j);open.delete(id);flag.delete(id)}
+    reveal([[sx*N+3,sy*N+3]]);
+  }
+  update();
+}
+function tap(x,y){
+  if(S.lost||!playable(x,y))return;
+  const id=k(x,y);
+  if(flag.has(id))return;
+  if(!open.has(id))reveal([[x,y]]);
+  else{
+    const a=around(x,y),c=count(x,y);
+    if(c&&a.filter(p=>flag.has(k(...p))).length===c)reveal(a);
+  }
+  update();
+}
+function hold(x,y){
+  const id=k(x,y),s=S.sec[k(...sec(x,y))];
+  if(S.lost||open.has(id)||(s&&s.done)||!playable(x,y))return;
+  if(flag.has(id))flag.delete(id);else{flag.add(id);if(!calm)anim.set(id,now())}
+  navigator.vibrate&&navigator.vibrate(35);
+  update();
+}
+
+function save(){try{localStorage.setItem(KEY,JSON.stringify({...S,cam:goal||cam,open:[...open],flag:[...flag]}))}catch(e){}}
+addEventListener('pagehide',save);document.addEventListener('visibilitychange',save);
+function update(){
+  $('gems').textContent='💎 '+S.gems;
+  $('score').textContent='Ukończone kwadraty: '+Object.values(S.sec).filter(s=>s.done).length;
+  save();
+  draw();
+}
+// segmenty: góra, prawy górny, prawy dolny, dół, lewy dolny, lewy górny, środek
+const SEG=['','','abged','abgcd','fgbc','afgcd','afgecd','abc','abcdefg'];
+const LINE={a:[0,0,1,0],b:[1,0,1,1],c:[1,1,1,2],d:[0,2,1,2],e:[0,1,0,2],f:[0,0,0,1],g:[0,1,1,1]};
+function digit(n,x,y,z,col){
+  const w=z*.32,h=z*.24;g.strokeStyle=col;g.lineWidth=z*.095;g.lineCap='square';g.beginPath();
+  for(const [a,b,c,d] of n===1?[[.5,0,.5,2]]:[...SEG[n]].map(i=>LINE[i])){g.moveTo(x+(a-.5)*w,y+(b-1)*h);g.lineTo(x+(c-.5)*w,y+(d-1)*h)}
+  g.stroke();
+}
+function burst(id,col){
+  const [x,y]=id.split(',').map(Number);
+  for(let i=0;i<14;i++){const a=Math.random()*6.28,v=1+Math.random()*4;parts.push({x:x+.5,y:y+.5,vx:Math.cos(a)*v,vy:Math.sin(a)*v,t:now(),col})}
+}
+function draw(){if(!raf)raf=requestAnimationFrame(frame)}
+function frame(){
+  raf=0;const t=now();
+  if(vel){cam.x-=vel.x*16/cam.z;cam.y-=vel.y*16/cam.z;vel.x*=.93;vel.y*=.93;if(Math.hypot(vel.x,vel.y)<.02)vel=null}
+  if(goal){for(const p of ['x','y','z'])cam[p]+=(goal[p]-cam[p])*(calm?1:.16);if(Math.abs(goal.x-cam.x)+Math.abs(goal.y-cam.y)<.02&&Math.abs(goal.z-cam.z)<.2)goal=null}
+  for(const [i,a] of anim)if(t-a>150)anim.delete(i);
+  for(const [i,a] of waves)if(t-a>900)waves.delete(i);
+  paint(t);
+  if(vel||goal||anim.size||waves.size||parts.length||t-shake<450)draw();
+}
+function box(x,y,w,h,r,col){g.fillStyle=col;g.beginPath();g.roundRect?g.roundRect(x,y,w,h,r):g.rect(x,y,w,h);g.fill()}
+function drawFlag(X,Y,z,col){
+  g.fillStyle=col;g.fillRect(X+z*.32,Y+z*.2,z*.08,z*.62);
+  g.beginPath();g.moveTo(X+z*.4,Y+z*.2);g.lineTo(X+z*.76,Y+z*.36);g.lineTo(X+z*.4,Y+z*.52);g.fill();
+}
+function paint(t){
+  const z=cam.z;g.save();
+  g.fillStyle='#141518';g.fillRect(0,0,W,H);
+  const q=t-shake;if(q<450)g.translate(Math.sin(q/18)*9*(1-q/450),Math.cos(q/23)*6*(1-q/450));
+  g.textAlign='center';g.textBaseline='middle';g.font=`800 ${z*.6}px ui-rounded,system-ui,sans-serif`;
+  const x0=Math.floor(cam.x-W/2/z),x1=Math.ceil(cam.x+W/2/z),y0=Math.floor(cam.y-H/2/z),y1=Math.ceil(cam.y+H/2/z);
+  const px=x=>(x-cam.x)*z+W/2,py=y=>(y-cam.y)*z+H/2,m=Math.max(1,z*.04),r=z*.1;
+  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
+    const id=k(x,y),s=S.sec[k(...sec(x,y))],X=px(x),Y=py(y),done=s&&s.done,isF=flag.has(id);
+    let p=1;if(anim.has(id)){p=(t-anim.get(id))/150;if(p>=1){anim.delete(id);p=1}}
+    const o=open.has(id)&&p>0;
+    const closed=done?'#0c0c0e':s?'#24262b':'#191a1d';
+    box(X+m,Y+m,z-2*m,z-2*m,r,closed);
+    if(S.lost&&S.lost.includes(id)){box(X+m,Y+m,z-2*m,z-2*m,r,'#b3163c');g.fillStyle='#000';g.beginPath();g.arc(X+z/2,Y+z/2,z*(.22+(calm?0:.04*Math.sin(t/120))),0,7);g.fill();if(!calm)draw();continue}
+    if(o){
+      const c=count(x,y),e=.35+.65*(1-Math.pow(1-p,3)),w=(z-2*m)*e;
+      box(X+(z-w)/2,Y+(z-w)/2,w,w,r,done?'#121214':'#3a3d44');
+      if(p<1){g.globalAlpha=.5*(1-p);box(X+(z-w)/2,Y+(z-w)/2,w,w,r,'#c9ccd4');g.globalAlpha=1}
+      if(c&&p>.3)digit(c,X+z/2,Y+z/2,z,done?'#6c6d73':'#b9bbc2');
+    }else if(isF){
+      g.save();g.translate(X+z/2,Y+z/2);const f=Math.max(0,p);g.scale(f,f);
+      drawFlag(-z/2,-z/2,z,done?'#651a30':'#e0345f');g.restore();
+    }
+  }
+  for(let sy=Math.floor(y0/N);sy*N<y1;sy++)for(let sx=Math.floor(x0/N);sx*N<x1;sx++){
+    const key=k(sx,sy),s=S.sec[key],X=px(sx*N),Y=py(sy*N),L=N*z;
+    g.lineWidth=2;g.strokeStyle='#5c5f68';g.strokeRect(X,Y,L,L);
+    if(s&&!s.done){g.lineWidth=3;g.strokeStyle='#9498a3';g.strokeRect(X+1,Y+1,L-2,L-2)}
+    if(waves.has(key)){const w=(t-waves.get(key))/900;if(w>=1)waves.delete(key);else{
+      g.save();g.beginPath();g.rect(X,Y,L,L);g.clip();g.globalAlpha=.45*(1-w);g.fillStyle='#b9bdc8';
+      g.beginPath();g.arc(X+L/2,Y+L/2,L*w,0,7);g.fill();g.restore()}}
+  }
+  parts=parts.filter(a=>t-a.t<700);
+  for(const a of parts){const d=(t-a.t)/1000;g.globalAlpha=Math.max(0,1-d/.7);box(px(a.x+a.vx*d),py(a.y+a.vy*d+5*d*d),z*.12,z*.12,2,a.col)}
+  g.restore();
+}
+function home(){const h={x:4,y:4,z:Math.max(30,Math.min(52,Math.min(W,H)/8.6))};vel=null;if(cam)goal=h;else cam=h;draw()}
+function fresh(){
+  anim.clear();waves.clear();parts=[];S={gems:10,seed:(Math.random()*2**31)|0,sec:{},lost:null};open=new Set();flag=new Set();
+  $('lost').hidden=true;unlock(0,0);reveal([[3,3]]);home();update();
+}
+function resize(){
+  const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;
+  W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);
+  if(cam)draw();
+}
+
+const pts=new Map();let st,start=null,timer,moved=false,fling=null,last=0;
+const cell=(x,y)=>[Math.floor((x-W/2)/cam.z+cam.x),Math.floor((y-H/2)/cam.z+cam.y)];
+const pos=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}};
+function zoom(f,x,y){
+  const z=Math.max(16,Math.min(90,cam.z*f)),dx=x-W/2,dy=y-H/2;
+  cam.x+=dx/cam.z-dx/z;cam.y+=dy/cam.z-dy/z;cam.z=z;
+}
+cv.onpointerdown=e=>{
+  try{cv.setPointerCapture(e.pointerId)}catch(_){}
+  const p=pos(e);pts.set(e.pointerId,p);clearTimeout(timer);vel=goal=null;
+  if(pts.size===1&&e.button===0){
+    start=p;moved=false;
+    timer=setTimeout(()=>{if(!moved){hold(...cell(p.x,p.y));start=null}},330);
+  }else{start=null;moved=true}
+};
+cv.onpointermove=e=>{
+  const old=pts.get(e.pointerId);if(!old)return;
+  const p=pos(e),all=()=>[...pts.values()];
+  const mid=a=>({x:a.reduce((s,q)=>s+q.x,0)/a.length,y:a.reduce((s,q)=>s+q.y,0)/a.length});
+  const before=all(),m0=mid(before);
+  pts.set(e.pointerId,p);
+  if(!moved&&start&&Math.hypot(p.x-start.x,p.y-start.y)<10)return;
+  moved=true;clearTimeout(timer);
+  const after=all(),m1=mid(after);
+  cam.x-=(m1.x-m0.x)/cam.z;cam.y-=(m1.y-m0.y)/cam.z;
+  last=now();fling=after.length===1?{x:m1.x-m0.x,y:m1.y-m0.y}:null;
+  if(fling){fling.x/=2;fling.y/=2}
+  if(after.length===2){
+    const d=a=>Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y);
+    if(d(before)>0)zoom(d(after)/d(before),m1.x,m1.y);
+  }
+  draw();
+};
+cv.onpointerup=e=>{
+  clearTimeout(timer);pts.delete(e.pointerId);
+  if(start&&!moved)tap(...cell(start.x,start.y));
+  else if(!calm&&!pts.size&&fling&&now()-last<60){vel=fling;draw()}
+  fling=null;clearTimeout(st);st=setTimeout(save,700);
+  start=null;
+};
+cv.onpointercancel=e=>{clearTimeout(timer);pts.delete(e.pointerId);start=null};
+cv.oncontextmenu=e=>{e.preventDefault();if(e.pointerType==='mouse'||e.button===2&&!pts.size){const p=pos(e);hold(...cell(p.x,p.y))}};
+cv.onwheel=e=>{e.preventDefault();const p=pos(e);zoom(e.deltaY<0?1.12:.89,p.x,p.y);draw()};
+
+let armed;
+$('new').onclick=e=>{
+  const b=e.target;
+  if(armed){clearTimeout(armed);armed=0;b.textContent='Nowa gra';fresh()}
+  else{b.textContent='Na pewno?';armed=setTimeout(()=>{armed=0;b.textContent='Nowa gra'},2500)}
+};
+$('home').onclick=home;$('add').onclick=addGems;
+$('toggle').onclick=()=>{const p=$('panel');p.hidden=!p.hidden;$('toggle').textContent=p.hidden?'▲':'▼';$('toggle').setAttribute('aria-expanded',!p.hidden)};$('retry').onclick=retry;
+new ResizeObserver(resize).observe(cv);
+resize();
+let saved;try{saved=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(saved&&saved.sec){
+  open=new Set(saved.open);flag=new Set(saved.flag);S={gems:saved.gems??10,seed:saved.seed,sec:saved.sec,lost:saved.lost};
+  $('lost').hidden=!S.lost;if(S.lost)lostText();cam=saved.cam||null;if(!cam)home();update();
+}else fresh();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+navigator.storage&&navigator.storage.persist&&navigator.storage.persist();
+</script>
+</body>
+</html>
