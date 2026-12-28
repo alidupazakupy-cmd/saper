@@ -43,12 +43,12 @@ canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 <main>
 <canvas id="c" aria-label="Plansza sapera"></canvas>
 <div id="menu"><div id="panel" hidden><button id="add">+10 💎</button><button id="home">Na start</button><button id="new">Nowa gra</button></div><button id="toggle" aria-label="Menu" aria-expanded="false">▲</button></div>
-<div id="lost" hidden><p id="msg"></p><button id="retry">Spróbuj jeszcze raz</button></div>
+<div id="lost" hidden><p id="msg"></p><button id="retry"></button> <button id="later">Nie teraz</button></div>
 </main>
 <script>
 const WIN=5,COST=5,N=8,KEY='saper-bez-brzegow-1';
 const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
-let S,open,flag,cam,W=0,H=0,raf=0,shake=0,vel=null,goal=null,parts=[];
+let asking=null,S,open,flag,cam,W=0,H=0,raf=0,shake=0,vel=null,goal=null,parts=[];
 const anim=new Map(),waves=new Map(),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const now=()=>performance.now(),back=p=>1+2.7*Math.pow(p-1,3)+1.7*Math.pow(p-1,2);
 
@@ -68,14 +68,15 @@ function mine(x,y){
 function around(x,y){const r=[];for(let dy=-1;dy<2;dy++)for(let dx=-1;dx<2;dx++)if(dx||dy)r.push([x+dx,y+dy]);return r}
 const count=(x,y)=>around(x,y).filter(p=>mine(...p)).length;
 function unlock(sx,sy){return S.sec[k(sx,sy)]||(S.sec[k(sx,sy)]={a:0,done:false})}
-const playable=(x,y)=>S.sec[k(...sec(x,y))]||around(x,y).some(p=>open.has(k(...p)));
+const locked=(x,y)=>!!S.sec[k(...sec(x,y))]?.locked;
+const playable=(x,y)=>!locked(x,y)&&(S.sec[k(...sec(x,y))]||around(x,y).some(p=>open.has(k(...p))));
 
 function reveal(start){
   const queue=start.map(p=>[p[0],p[1],0]),touched=new Set(),hit=[];
   let n=0;
   for(let q=0;q<queue.length&&n<6000;q++){
     const [x,y,d]=queue[q],id=k(x,y);
-    if(open.has(id)||flag.has(id))continue;
+    if(open.has(id)||flag.has(id)||locked(x,y))continue;
     if(mine(x,y)){hit.push(id);continue}
     n++;open.add(id);
     if(!calm)anim.set(id,now()+Math.min(450,d*38));
@@ -83,10 +84,10 @@ function reveal(start){
     if(count(x,y)===0)queue.push(...around(x,y).map(p=>[p[0],p[1],d+1]));
   }
   for(const t of touched)check(...t.split(',').map(Number));
-  if(hit.length){S.lost=hit;lostText();if(!calm){shake=now();hit.forEach(h=>burst(h,'#ff4d6d'))}$('lost').hidden=false;navigator.vibrate&&navigator.vibrate(200)}
+  if(hit.length){hit.forEach(lock);if(!calm){shake=now();hit.forEach(h=>burst(h,'#ff4d6d'))}navigator.vibrate&&navigator.vibrate(200)}
 }
 function check(sx,sy){
-  const s=S.sec[k(sx,sy)];if(s.done)return;
+  const s=S.sec[k(sx,sy)];if(s.done||s.locked)return;
   const mines=[];
   for(let j=0;j<N;j++)for(let i=0;i<N;i++){
     const x=sx*N+i,y=sy*N+j;
@@ -96,27 +97,40 @@ function check(sx,sy){
   if(!calm){waves.set(k(sx,sy),now());for(let i=0;i<4;i++)burst(k(sx*N+1+i*2,sy*N+1+(i*3)%7),'#b9bdc8')}
   [[1,0],[-1,0],[0,1],[0,-1]].forEach(([a,b])=>unlock(sx+a,sy+b));
 }
-function lostText(){
-  const ok=S.gems>=COST;
-  $('msg').textContent=ok?`Bum! Nowa próba tego kwadratu kosztuje ${COST} 💎.`:`Bum! Masz ${S.gems} 💎, a potrzeba ${COST}.`;
-  $('retry').textContent=ok?`Zacznij od nowa (−${COST} 💎)`:'Dodaj 10 💎';
+function lock(id){
+  const [sx,sy]=sec(...id.split(',').map(Number)),key=k(sx,sy),s=S.sec[key];
+  if(s.locked)return;
+  s.locked=true;s.boom=id;
+  // otwieramy sąsiadów, żeby było gdzie grać dalej
+  for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){
+    const x=sx+a,y=sy+b;
+    if(!S.sec[k(x,y)]){unlock(x,y).a=1;reveal([[x*N+3,y*N+3]])}
+  }
+  ask(key);
 }
-function addGems(){S.gems+=10;if(S.lost)lostText();update()}
+function ask(key){
+  asking=key;
+  const ok=S.gems>=COST;
+  $('msg').textContent=ok?`Ten kwadrat jest zablokowany. Odblokowanie kosztuje ${COST} 💎, ale możesz grać na innych.`:`Masz ${S.gems} 💎, a potrzeba ${COST}. Możesz grać na innych kwadratach.`;
+  $('retry').textContent=ok?`Odblokuj (−${COST} 💎)`:'Dodaj 10 💎';
+  $('lost').hidden=false;
+}
+function close(){asking=null;$('lost').hidden=true}
+function addGems(){S.gems+=10;if(asking)ask(asking);update()}
 function retry(){
+  if(!asking)return;
   if(S.gems<COST){addGems();return}
   S.gems-=COST;
-  const secs=new Set(S.lost.map(id=>k(...sec(...id.split(',').map(Number)))));
-  S.lost=null;$('lost').hidden=true;
-  for(const t of secs){
-    const [sx,sy]=t.split(',').map(Number),s=unlock(sx,sy);
-    s.a++;s.done=false;
-    for(let j=0;j<N;j++)for(let i=0;i<N;i++){const id=k(sx*N+i,sy*N+j);open.delete(id);flag.delete(id)}
-    reveal([[sx*N+3,sy*N+3]]);
-  }
-  update();
+  const [sx,sy]=asking.split(',').map(Number),s=S.sec[asking];
+  s.a++;s.locked=false;delete s.boom;
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++){const id=k(sx*N+i,sy*N+j);open.delete(id);flag.delete(id);anim.delete(id)}
+  close();reveal([[sx*N+3,sy*N+3]]);update();
 }
 function tap(x,y){
-  if(S.lost||!playable(x,y))return;
+  const key=k(...sec(x,y));
+  if(S.sec[key]?.locked){ask(key);return}
+  close();
+  if(!playable(x,y))return;
   const id=k(x,y);
   if(flag.has(id))return;
   if(!open.has(id))reveal([[x,y]]);
@@ -128,7 +142,7 @@ function tap(x,y){
 }
 function hold(x,y){
   const id=k(x,y),s=S.sec[k(...sec(x,y))];
-  if(S.lost||open.has(id)||(s&&s.done)||!playable(x,y))return;
+  if(open.has(id)||(s&&s.done)||!playable(x,y))return;
   if(flag.has(id))flag.delete(id);else{flag.add(id);if(!calm)anim.set(id,now())}
   navigator.vibrate&&navigator.vibrate(35);
   update();
@@ -182,7 +196,7 @@ function paint(t){
     const o=open.has(id)&&p>0;
     const closed=done?'#0c0c0e':s?'#24262b':'#191a1d';
     box(X+m,Y+m,z-2*m,z-2*m,r,closed);
-    if(S.lost&&S.lost.includes(id)){box(X+m,Y+m,z-2*m,z-2*m,r,'#b3163c');g.fillStyle='#000';g.beginPath();g.arc(X+z/2,Y+z/2,z*(.22+(calm?0:.04*Math.sin(t/120))),0,7);g.fill();if(!calm)draw();continue}
+    if(s&&s.boom===id){box(X+m,Y+m,z-2*m,z-2*m,r,'#b3163c');g.fillStyle='#000';g.beginPath();g.arc(X+z/2,Y+z/2,z*.22,0,7);g.fill();continue}
     if(o){
       const c=count(x,y),e=.35+.65*(1-Math.pow(1-p,3)),w=(z-2*m)*e;
       box(X+(z-w)/2,Y+(z-w)/2,w,w,r,done?'#121214':'#3a3d44');
@@ -196,7 +210,9 @@ function paint(t){
   for(let sy=Math.floor(y0/N);sy*N<y1;sy++)for(let sx=Math.floor(x0/N);sx*N<x1;sx++){
     const key=k(sx,sy),s=S.sec[key],X=px(sx*N),Y=py(sy*N),L=N*z;
     g.lineWidth=2;g.strokeStyle='#5c5f68';g.strokeRect(X,Y,L,L);
-    if(s&&!s.done){g.lineWidth=3;g.strokeStyle='#9498a3';g.strokeRect(X+1,Y+1,L-2,L-2)}
+    if(s&&!s.done&&!s.locked){g.lineWidth=3;g.strokeStyle='#9498a3';g.strokeRect(X+1,Y+1,L-2,L-2)}
+    if(s&&s.locked){g.fillStyle='rgba(90,10,30,.5)';g.fillRect(X,Y,L,L);g.lineWidth=3;g.strokeStyle='#e0345f';g.strokeRect(X+1,Y+1,L-2,L-2);
+      g.fillStyle='#fff';g.fillText(`🔒 ${COST} 💎`,X+L/2,Y+L/2)}
     if(waves.has(key)){const w=(t-waves.get(key))/900;if(w>=1)waves.delete(key);else{
       g.save();g.beginPath();g.rect(X,Y,L,L);g.clip();g.globalAlpha=.45*(1-w);g.fillStyle='#b9bdc8';
       g.beginPath();g.arc(X+L/2,Y+L/2,L*w,0,7);g.fill();g.restore()}}
@@ -207,7 +223,7 @@ function paint(t){
 }
 function home(){const h={x:4,y:4,z:Math.max(30,Math.min(52,Math.min(W,H)/8.6))};vel=null;if(cam)goal=h;else cam=h;draw()}
 function fresh(){
-  anim.clear();waves.clear();parts=[];S={gems:10,seed:(Math.random()*2**31)|0,sec:{},lost:null};open=new Set();flag=new Set();
+  close();anim.clear();waves.clear();parts=[];S={gems:10,seed:(Math.random()*2**31)|0,sec:{}};open=new Set();flag=new Set();
   $('lost').hidden=true;unlock(0,0);reveal([[3,3]]);home();update();
 }
 function resize(){
@@ -267,13 +283,13 @@ $('new').onclick=e=>{
   else{b.textContent='Na pewno?';armed=setTimeout(()=>{armed=0;b.textContent='Nowa gra'},2500)}
 };
 $('home').onclick=home;$('add').onclick=addGems;
-$('toggle').onclick=()=>{const p=$('panel');p.hidden=!p.hidden;$('toggle').textContent=p.hidden?'▲':'▼';$('toggle').setAttribute('aria-expanded',!p.hidden)};$('retry').onclick=retry;
+$('toggle').onclick=()=>{const p=$('panel');p.hidden=!p.hidden;$('toggle').textContent=p.hidden?'▲':'▼';$('toggle').setAttribute('aria-expanded',!p.hidden)};$('retry').onclick=retry;$('later').onclick=close;
 new ResizeObserver(resize).observe(cv);
 resize();
 let saved;try{saved=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(saved&&saved.sec){
-  open=new Set(saved.open);flag=new Set(saved.flag);S={gems:saved.gems??10,seed:saved.seed,sec:saved.sec,lost:saved.lost};
-  $('lost').hidden=!S.lost;if(S.lost)lostText();cam=saved.cam||null;if(!cam)home();update();
+  open=new Set(saved.open);flag=new Set(saved.flag);S={gems:saved.gems??10,seed:saved.seed,sec:saved.sec};
+  (saved.lost||[]).forEach(lock);close();cam=saved.cam||null;if(!cam)home();update();
 }else fresh();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
 navigator.storage&&navigator.storage.persist&&navigator.storage.persist();
